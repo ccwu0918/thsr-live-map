@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>高鐵即時班次地圖</title>
+<meta name="description" content="台灣高鐵當日班次地圖：列車位置依時刻表推估，資料來源交通部 TDX。">
+<meta name="theme-color" content="#e67e22">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon.svg">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: -apple-system, "PingFang TC", "Microsoft JhengHei", sans-serif; }
+  #app { display: flex; height: 100dvh; }
+  #map { flex: 1; min-width: 0; }
+  #side { width: 340px; max-width: 92vw; display: flex; flex-direction: column; border-left: 1px solid #ddd; background: #fff; }
+  header { padding: 12px 14px 8px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .warn { background: #fff4e0; border: 1px solid #f0c36d; border-radius: 8px; padding: 7px 9px; font-size: 12.5px; line-height: 1.5; }
+  .meta { font-size: 12.5px; color: #555; margin-top: 8px; line-height: 1.6; }
+  .controls { display: flex; gap: 6px; padding: 8px 14px; flex-wrap: wrap; }
+  .controls button, .controls input { font-size: 13.5px; padding: 6px 10px; border: 1px solid #ccc; border-radius: 999px; background: #fff; }
+  .controls button.active { background: #e67e22; color: #fff; border-color: #e67e22; }
+  .controls input { flex: 1; min-width: 110px; border-radius: 8px; }
+  #list { overflow-y: auto; flex: 1; padding: 0 8px 12px; }
+  .train { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+  .train:hover { background: #f6f6f6; }
+  .train b { font-size: 15px; }
+  .south { color: #d35400; } .north { color: #2471a3; }
+  .sub { font-size: 12.5px; color: #666; }
+  .marker { display: flex; align-items: center; justify-content: center; color: #fff; font-size: 10.5px; font-weight: 700;
+            border-radius: 999px; padding: 2px 6px; border: 1.5px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); white-space: nowrap; }
+  .marker.south { background: #e67e22; } .marker.north { background: #2e86c1; }
+  .marker.dwell { background: #fff; }
+  .marker.dwell.south { color: #d35400; border: 1.5px dashed #e67e22; }
+  .marker.dwell.north { color: #2471a3; border: 1.5px dashed #2e86c1; }
+  table.stops { border-collapse: collapse; font-size: 12.5px; }
+  table.stops td, table.stops th { padding: 2px 8px 2px 0; text-align: left; }
+  #status { padding: 10px 14px; font-size: 13.5px; }
+  #status button { margin-left: 8px; padding: 5px 12px; border-radius: 8px; border: 1px solid #ccc; background: #fff; }
+  @media (max-width: 720px) {
+    #app { flex-direction: column; }
+    #map { height: 52dvh; flex: none; }
+    #side { width: 100%; max-width: none; flex: 1; border-left: none; border-top: 1px solid #ddd; min-height: 0; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="map"></div>
+  <div id="side">
+    <header>
+      <h1>🚄 高鐵即時班次地圖</h1>
+      <div class="warn">⚠ 列車位置依時刻表推估，非即時 GPS 定位；列車延誤時，顯示位置與實際位置可能不同。</div>
+      <div class="meta" id="meta">載入中…</div>
+    </header>
+    <div class="controls">
+      <button data-dir="all" class="active">全部</button>
+      <button data-dir="0">南下</button>
+      <button data-dir="1">北上</button>
+      <input id="search" inputmode="numeric" placeholder="搜尋車次，如 0833">
+      <button id="refresh">重新整理</button>
+    </div>
+    <div id="status"></div>
+    <div id="list"></div>
+  </div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const ENDPOINT = "https://tdx-mcp-proxy.nqucsie01-59e.workers.dev/thsr/today";
+const map = L.map("map").setView([23.9, 120.9], 8);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 18,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+}).addTo(map);
+
+let data = null, stationById = new Map(), dirFilter = "all", searchText = "";
+let trainLayer = L.layerGroup().addTo(map), stationLayer = L.layerGroup().addTo(map);
+const $ = (id) => document.getElementById(id);
+
+function taipeiNow() {
+  return new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Taipei" }));
+}
+function toMinutes(hhmm) { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; }
+function nowMinutes() { const n = taipeiNow(); return n.getHours() * 60 + n.getMinutes() + n.getSeconds() / 60; }
+function fmtClock() {
+  const n = taipeiNow();
+  return [n.getHours(), n.getMinutes(), n.getSeconds()].map((v) => String(v).padStart(2, "0")).join(":");
+}
+
+function trainState(train, nowMin) {
+  const stops = train.stops;
+  const firstDep = toMinutes(stops[0].departure);
+  const lastArr = toMinutes(stops[stops.length - 1].arrival);
+  if (nowMin < firstDep) return { phase: "before", firstDep };
+  if (nowMin > lastArr) return { phase: "after", lastArr };
+  for (let i = 0; i < stops.length; i++) {
+    const arr = toMinutes(stops[i].arrival), dep = toMinutes(stops[i].departure);
+    if (nowMin >= arr && nowMin <= dep) {
+      const st = stationById.get(stops[i].stationId);
+      return { phase: "dwell", lat: st.lat, lon: st.lon, at: st.name, next: stops[i + 1] || null, dep: stops[i].departure };
+    }
+    if (i + 1 < stops.length) {
+      const nextArr = toMinutes(stops[i + 1].arrival);
+      if (nowMin > dep && nowMin < nextArr) {
+        const a = stationById.get(stops[i].stationId), b = stationById.get(stops[i + 1].stationId);
+        const t = (nowMin - dep) / (nextArr - dep);
+        return { phase: "run", lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t,
+                 from: a.name, to: b.name, next: stops[i + 1] };
+      }
+    }
+  }
+  return { phase: "after", lastArr };
+}
+
+function stopsTable(train) {
+  const rows = train.stops.map((s) => {
+    const st = stationById.get(s.stationId);
+    return `<tr><td>${st ? st.name : s.stationId}</td><td>${s.arrival}</td><td>${s.departure}</td></tr>`;
+  }).join("");
+  return `<table class="stops"><tr><th>車站</th><th>到達</th><th>出發</th></tr>${rows}</table>`;
+}
+function trainTitle(train) {
+  const a = stationById.get(train.stops[0].stationId), b = stationById.get(train.stops[train.stops.length - 1].stationId);
+  return `${train.trainNo} 次 ${train.direction === 0 ? "南下" : "北上"} ${a.name} → ${b.name}`;
+}
+function openTrain(train, latlng) {
+  L.popup().setLatLng(latlng || map.getCenter())
+    .setContent(`<b>${trainTitle(train)}</b>${stopsTable(train)}`).openOn(map);
+}
+
+function render() {
+  if (!data) return;
+  const nowMin = nowMinutes();
+  trainLayer.clearLayers(); stationLayer.clearLayers();
+  const running = [];
+  for (const train of data.trains) {
+    if (dirFilter !== "all" && String(train.direction) !== dirFilter) continue;
+    const state = trainState(train, nowMin);
+    train._state = state;
+    if (state.phase === "run" || state.phase === "dwell") {
+      running.push(train);
+      const cls = `marker ${train.direction === 0 ? "south" : "north"}${state.phase === "dwell" ? " dwell" : ""}`;
+      const icon = L.divIcon({ className: "", html: `<div class="${cls}">${train.trainNo}</div>`, iconSize: null });
+      L.marker([state.lat, state.lon], { icon }).addTo(trainLayer)
+        .on("click", () => openTrain(train, [state.lat, state.lon]));
+    }
+  }
+  for (const st of data.stations) {
+    const upcoming = data.trains
+      .filter((t) => dirFilter === "all" || String(t.direction) === dirFilter)
+      .flatMap((t) => t.stops.filter((s) => s.stationId === st.id && toMinutes(s.departure) >= nowMin)
+        .map((s) => ({ train: t, dep: s.departure })))
+      .sort((a, b) => a.dep.localeCompare(b.dep)).slice(0, 6);
+    const html = `<b>${st.name}站</b><br>` + (upcoming.length
+      ? upcoming.map((u) => `${u.dep} ${u.train.trainNo} 次 ${u.train.direction === 0 ? "南下" : "北上"}`).join("<br>")
+      : "今日已無發車班次");
+    L.circleMarker([st.lat, st.lon], { radius: 5, color: "#333", weight: 1.5, fillColor: "#fff", fillOpacity: 1 })
+      .addTo(stationLayer).bindPopup(html);
+  }
+  const south = running.filter((t) => t.direction === 0).length;
+  $("meta").innerHTML =
+    `台北時間 <b>${fmtClock()}</b>｜行駛中 <b>${running.length}</b> 班（南下 ${south}、北上 ${running.length - south}）<br>` +
+    `資料日期 ${data.date}｜取得時間 ${new Date(data.fetchedAt).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" })}<br>` +
+    `來源：${data.source}`;
+  let listTrains = running;
+  if (searchText) {
+    listTrains = data.trains.filter((t) => t.trainNo.includes(searchText) &&
+      (dirFilter === "all" || String(t.direction) === dirFilter));
+  }
+  $("list").innerHTML = listTrains.length ? listTrains.map((t) => {
+    const s = t._state || trainState(t, nowMin);
+    let desc;
+    if (s.phase === "run") desc = `${s.from} → ${s.to}，預計 ${s.next.arrival} 到達`;
+    else if (s.phase === "dwell") desc = `停靠${s.at}站，${s.dep} 出發`;
+    else if (s.phase === "before") desc = `未發車，${t.stops[0].departure} 自${stationById.get(t.stops[0].stationId).name}發車`;
+    else desc = `已結束，${t.stops[t.stops.length - 1].arrival} 抵達${stationById.get(t.stops[t.stops.length - 1].stationId).name}`;
+    return `<div class="train" data-no="${t.trainNo}"><b class="${t.direction === 0 ? "south" : "north"}">${t.trainNo}</b> ${t.direction === 0 ? "南下" : "北上"}<div class="sub">${desc}</div></div>`;
+  }).join("") : `<div class="train">目前沒有符合的班次。</div>`;
+  document.querySelectorAll(".train[data-no]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const train = data.trains.find((t) => t.trainNo === el.dataset.no);
+      const s = trainState(train, nowMinutes());
+      if (s.lat) { map.setView([s.lat, s.lon], Math.max(map.getZoom(), 10)); openTrain(train, [s.lat, s.lon]); }
+      else openTrain(train);
+    });
+  });
+}
+
+async function load() {
+  $("status").textContent = "載入班次資料中…";
+  try {
+    const res = await fetch(ENDPOINT, { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    data = await res.json();
+    stationById = new Map(data.stations.map((s) => [s.id, s]));
+    const pts = data.stations.map((s) => [s.lat, s.lon]);
+    L.polyline(pts, { color: "#888", weight: 2, dashArray: "4 4" }).addTo(stationLayer);
+    $("status").textContent = "";
+    render();
+  } catch (err) {
+    $("status").innerHTML = `無法取得班次資料（${err.message}）。請檢查網路後重試；本頁不會顯示假資料。<button onclick="load()">重新載入</button>`;
+  }
+}
+
+document.querySelectorAll("[data-dir]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-dir]").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    dirFilter = btn.dataset.dir;
+    render();
+  });
+});
+$("search").addEventListener("input", (e) => { searchText = e.target.value.trim(); render(); });
+$("refresh").addEventListener("click", load);
+load();
+setInterval(render, 30000);
+setInterval(() => { if (data && taipeiNow().getHours() === 0 && taipeiNow().getMinutes() === 0) load(); }, 60000);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>

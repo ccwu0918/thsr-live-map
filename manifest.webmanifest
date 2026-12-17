@@ -1,0 +1,19 @@
+{
+  "name": "高鐵即時班次地圖",
+  "short_name": "高鐵地圖",
+  "description": "台灣高鐵當日班次地圖，列車位置依時刻表推估，資料來源交通部 TDX。",
+  "lang": "zh-Hant",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#e67e22",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
